@@ -1,27 +1,30 @@
 package com.example.springbootpractice.library;
 
-import com.example.springbootpractice.common.LibraryValidator;
-import org.springframework.web.server.NotAcceptableStatusException;
-
-import java.util.*;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * In-memory library catalog and lending service.
  *
- * The starter implements catalog operations only. The candidate is expected to
- * add the borrow / return / availability behaviour driven by tests.
+ * Thread-safe: all public mutating and reading operations are guarded by the
+ * intrinsic lock on this instance. Suitable for a single-process service.
  */
 public class Library {
 
     private final Map<String, Book> catalog = new HashMap<>();
     private final Map<String, Integer> copiesAvailable = new HashMap<>();
-    private final Map<String, Set<String>> borrowRecord = new HashMap<>(); // memberId, set ofbookId
+    private final Map<String, Set<String>> borrowedByMember = new HashMap<>();
 
     /**
      * Adds a new book to the catalog with the given number of copies.
      * If the book is already in the catalog, increases the number of copies.
      */
-    public void addBook(Book book, int copies) {
+    public synchronized void addBook(Book book, int copies) {
         if (book == null) {
             throw new IllegalArgumentException("book must not be null");
         }
@@ -32,41 +35,67 @@ public class Library {
         copiesAvailable.merge(book.id(), copies, Integer::sum);
     }
 
-    public Collection<Book> listBooks() {
-        return catalog.values();
+    public synchronized Collection<Book> listBooks() {
+        return List.copyOf(catalog.values());
     }
 
-    public int availableCopies(String bookId) {
+    public synchronized int availableCopies(String bookId) {
         return copiesAvailable.getOrDefault(bookId, 0);
     }
 
-    public Optional<Book> borrowBook(String memberId, String bookId) {
-        if (!LibraryValidator.validateBorrowAction(memberId, bookId, catalog, availableCopies(bookId), borrowRecord)) {
-            return Optional.empty();
+    /**
+     * Borrows a book for the given member.
+     *
+     * @throws BookNotFoundException        if the book is not in the catalog
+     * @throws BookAlreadyBorrowedException if the member is already holding this book
+     * @throws BookNotAvailableException    if no copies are currently available
+     */
+    public synchronized void borrowBook(String memberId, String bookId) {
+        requireNonBlank(memberId, "memberId");
+        requireNonBlank(bookId, "bookId");
+        if (!catalog.containsKey(bookId)) {
+            throw new BookNotFoundException(bookId);
         }
-        //borrowRecord, availableCopies
-        //todo: thread safe
-        borrowRecord.computeIfAbsent(memberId, k -> new HashSet<>());
-        borrowRecord.get(memberId).add(bookId);
+        Set<String> held = borrowedByMember.computeIfAbsent(memberId, k -> new HashSet<>());
+        if (held.contains(bookId)) {
+            throw new BookAlreadyBorrowedException(memberId, bookId);
+        }
+        if (copiesAvailable.getOrDefault(bookId, 0) == 0) {
+            throw new BookNotAvailableException(bookId);
+        }
+        held.add(bookId);
         copiesAvailable.merge(bookId, -1, Integer::sum);
-        return Optional.of(catalog.get(bookId));
     }
 
-    public Optional<Book> returnBook(String memberId, String bookId) {
-        if (!LibraryValidator.validateReturnAction(memberId, bookId, catalog, availableCopies(bookId), borrowRecord)) {
-            return Optional.empty();
+    /**
+     * Returns a book previously borrowed by the member.
+     *
+     * @throws BookNotFoundException    if the book is not in the catalog
+     * @throws BookNotBorrowedException if the member is not currently holding this book
+     */
+    public synchronized void returnBook(String memberId, String bookId) {
+        requireNonBlank(memberId, "memberId");
+        requireNonBlank(bookId, "bookId");
+        if (!catalog.containsKey(bookId)) {
+            throw new BookNotFoundException(bookId);
         }
-        borrowRecord.computeIfAbsent(memberId, k -> new HashSet<>());
-        if (!borrowRecord.get(memberId).contains(bookId)) {
-            throw new NotAcceptableStatusException(String.format("The member %s is returning book %s that they haven't borrowed", memberId, bookId));
+        Set<String> held = borrowedByMember.getOrDefault(memberId, Set.of());
+        if (!held.contains(bookId)) {
+            throw new BookNotBorrowedException(memberId, bookId);
         }
-        borrowRecord.get(memberId).remove(bookId);
+        held.remove(bookId);
         copiesAvailable.merge(bookId, 1, Integer::sum);
-        return Optional.of(catalog.get(bookId));
     }
 
-    public Set<String> booksBorrowedBy(String memberId) {
-        return borrowRecord.getOrDefault(memberId, Set.of());
+    public synchronized Set<Book> booksBorrowedBy(String memberId) {
+        return borrowedByMember.getOrDefault(memberId, Set.of()).stream()
+            .map(catalog::get)
+            .collect(Collectors.toUnmodifiableSet());
     }
 
+    private static void requireNonBlank(String value, String name) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+    }
 }
