@@ -1,8 +1,9 @@
 package com.example.springbootpractice.library;
 
-import java.util.Collection;
-import java.util.HashMap;
-import java.util.Map;
+import com.example.springbootpractice.common.LibraryValidator;
+import org.springframework.web.server.NotAcceptableStatusException;
+
+import java.util.*;
 
 /**
  * In-memory library catalog and lending service.
@@ -14,6 +15,7 @@ public class Library {
 
     private final Map<String, Book> catalog = new HashMap<>();
     private final Map<String, Integer> copiesAvailable = new HashMap<>();
+    private final Map<String, Set<String>> borrowRecord = new HashMap<>(); // memberId, set ofbookId
 
     /**
      * Adds a new book to the catalog with the given number of copies.
@@ -38,9 +40,33 @@ public class Library {
         return copiesAvailable.getOrDefault(bookId, 0);
     }
 
-    // TODO: borrowBook(memberId, bookId)
-    // TODO: returnBook(memberId, bookId)
-    // TODO: booksBorrowedBy(memberId)
-    //
-    // See CHALLENGE.md for the full requirements. Drive these out with tests.
+    public Optional<Book> borrowBook(String memberId, String bookId) {
+        if (!LibraryValidator.validateBorrowAction(memberId, bookId, catalog, availableCopies(bookId), borrowRecord)) {
+            return Optional.empty();
+        }
+        //borrowRecord, availableCopies
+        //todo: thread safe
+        borrowRecord.computeIfAbsent(memberId, k -> new HashSet<>());
+        borrowRecord.get(memberId).add(bookId);
+        copiesAvailable.merge(bookId, -1, Integer::sum);
+        return Optional.of(catalog.get(bookId));
+    }
+
+    public Optional<Book> returnBook(String memberId, String bookId) {
+        if (!LibraryValidator.validateReturnAction(memberId, bookId, catalog, availableCopies(bookId), borrowRecord)) {
+            return Optional.empty();
+        }
+        borrowRecord.computeIfAbsent(memberId, k -> new HashSet<>());
+        if (!borrowRecord.get(memberId).contains(bookId)) {
+            throw new NotAcceptableStatusException(String.format("The member %s is returning book %s that they haven't borrowed", memberId, bookId));
+        }
+        borrowRecord.get(memberId).remove(bookId);
+        copiesAvailable.merge(bookId, 1, Integer::sum);
+        return Optional.of(catalog.get(bookId));
+    }
+
+    public Set<String> booksBorrowedBy(String memberId) {
+        return borrowRecord.getOrDefault(memberId, Set.of());
+    }
+
 }
