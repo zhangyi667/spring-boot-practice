@@ -3,6 +3,13 @@ package com.example.springbootpractice.library;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -199,5 +206,119 @@ class LibraryTest {
     void library_with_non_positive_borrow_limit_is_rejected() {
         assertThatThrownBy(() -> new Library(0))
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // --- Loan history ---
+
+    @Test
+    void borrowing_a_book_records_an_open_loan_at_the_clock_timestamp() {
+        Instant t0 = Instant.parse("2026-05-14T10:00:00Z");
+        MutableClock clock = new MutableClock(t0);
+        Library lib = new Library(3, clock);
+        lib.addBook(effectiveJava, 1);
+
+        lib.borrowBook(alice.id(), effectiveJava.id());
+
+        assertThat(lib.loanHistoryOf(alice.id()))
+            .singleElement()
+            .satisfies(loan -> {
+                assertThat(loan.memberId()).isEqualTo(alice.id());
+                assertThat(loan.bookId()).isEqualTo(effectiveJava.id());
+                assertThat(loan.borrowedAt()).isEqualTo(t0);
+                assertThat(loan.returnedAt()).isNull();
+                assertThat(loan.isOpen()).isTrue();
+            });
+    }
+
+    @Test
+    void returning_a_book_closes_the_loan_at_the_clock_timestamp() {
+        Instant t0 = Instant.parse("2026-05-14T10:00:00Z");
+        Duration loanDuration = Duration.ofHours(48);
+        MutableClock clock = new MutableClock(t0);
+        Library lib = new Library(3, clock);
+        lib.addBook(effectiveJava, 1);
+        lib.borrowBook(alice.id(), effectiveJava.id());
+        clock.advance(loanDuration);
+
+        lib.returnBook(alice.id(), effectiveJava.id());
+
+        assertThat(lib.loanHistoryOf(alice.id()))
+            .singleElement()
+            .satisfies(loan -> {
+                assertThat(loan.borrowedAt()).isEqualTo(t0);
+                assertThat(loan.returnedAt()).isEqualTo(t0.plus(loanDuration));
+                assertThat(loan.memberId()).isEqualTo(alice.id());
+                assertThat(loan.isOpen()).isFalse();
+            });
+    }
+
+    @Test
+    void loan_history_preserves_borrow_order_across_multiple_cycles() {
+        Instant t0 = Instant.parse("2026-05-14T10:00:00Z");
+        MutableClock clock = new MutableClock(t0);
+        Library lib = new Library(3, clock);
+        lib.addBook(effectiveJava, 1);
+        lib.addBook(cleanCode, 1);
+
+        lib.borrowBook(alice.id(), effectiveJava.id());
+        clock.advance(Duration.ofHours(1));
+        lib.returnBook(alice.id(), effectiveJava.id());
+        clock.advance(Duration.ofHours(1));
+        lib.borrowBook(alice.id(), cleanCode.id());
+        clock.advance(Duration.ofHours(1));
+        lib.borrowBook(alice.id(), effectiveJava.id());
+
+        List<Loan> history = lib.loanHistoryOf(alice.id());
+
+        assertThat(history).hasSize(3);
+        assertThat(history.get(0).bookId()).isEqualTo(effectiveJava.id());
+        assertThat(history.get(0).isOpen()).isFalse();
+        assertThat(history.get(1).bookId()).isEqualTo(cleanCode.id());
+        assertThat(history.get(1).isOpen()).isTrue();
+        assertThat(history.get(2).bookId()).isEqualTo(effectiveJava.id());
+        assertThat(history.get(2).isOpen()).isTrue();
+    }
+
+    @Test
+    void loan_history_of_unknown_member_is_empty() {
+        assertThat(library.loanHistoryOf("nobody")).isEmpty();
+    }
+
+    @Test
+    void loan_history_is_an_immutable_snapshot() {
+        library.addBook(effectiveJava, 1);
+        library.borrowBook(alice.id(), effectiveJava.id());
+
+        List<Loan> snapshot = library.loanHistoryOf(alice.id());
+
+        assertThatThrownBy(() -> snapshot.add(null))
+            .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    private static final class MutableClock extends Clock {
+        private Instant now;
+
+        MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        void advance(Duration duration) {
+            this.now = this.now.plus(duration);
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
     }
 }
