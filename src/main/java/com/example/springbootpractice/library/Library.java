@@ -16,9 +16,23 @@ import java.util.stream.Collectors;
  */
 public class Library {
 
+    private static final int DEFAULT_BORROW_LIMIT = 3;
+
     private final Map<String, Book> catalog = new HashMap<>();
     private final Map<String, Integer> copiesAvailable = new HashMap<>();
     private final Map<String, Set<String>> borrowedByMember = new HashMap<>();
+    private final int borrowLimit;
+
+    public Library() {
+        this(DEFAULT_BORROW_LIMIT);
+    }
+
+    public Library(int borrowLimit) {
+        if (borrowLimit <= 0) {
+            throw new IllegalArgumentException("borrowLimit must be positive");
+        }
+        this.borrowLimit = borrowLimit;
+    }
 
     /**
      * Adds a new book to the catalog with the given number of copies.
@@ -46,9 +60,10 @@ public class Library {
     /**
      * Borrows a book for the given member.
      *
-     * @throws BookNotFoundException        if the book is not in the catalog
-     * @throws BookAlreadyBorrowedException if the member is already holding this book
-     * @throws BookNotAvailableException    if no copies are currently available
+     * @throws BookNotFoundException           if the book is not in the catalog
+     * @throws BookAlreadyBorrowedException    if the member is already holding this book
+     * @throws BorrowLimitExceededException    if the member has reached the borrow limit
+     * @throws BookNotAvailableException       if no copies are currently available
      */
     public synchronized void borrowBook(String memberId, String bookId) {
         requireNonBlank(memberId, "memberId");
@@ -59,6 +74,9 @@ public class Library {
         Set<String> held = borrowedByMember.computeIfAbsent(memberId, k -> new HashSet<>());
         if (held.contains(bookId)) {
             throw new BookAlreadyBorrowedException(memberId, bookId);
+        }
+        if (held.size() >= borrowLimit) {
+            throw new BorrowLimitExceededException(memberId, borrowLimit);
         }
         if (copiesAvailable.getOrDefault(bookId, 0) == 0) {
             throw new BookNotAvailableException(bookId);

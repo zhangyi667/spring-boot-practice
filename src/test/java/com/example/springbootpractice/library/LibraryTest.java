@@ -138,4 +138,66 @@ class LibraryTest {
         assertThatThrownBy(() -> library.booksBorrowedBy(alice.id()).clear())
             .isInstanceOf(UnsupportedOperationException.class);
     }
+
+    // --- Borrow limit ---
+
+    @Test
+    void member_cannot_borrow_more_books_than_the_limit_allows() {
+        Book b1 = new Book("B1", "Book One", "Author One");
+        Book b2 = new Book("B2", "Book Two", "Author Two");
+        Book b3 = new Book("B3", "Book Three", "Author Three");
+        Book b4 = new Book("B4", "Book Four", "Author Four");
+        library.addBook(b1, 1);
+        library.addBook(b2, 1);
+        library.addBook(b3, 1);
+        library.addBook(b4, 1);
+        library.borrowBook(alice.id(), b1.id());
+        library.borrowBook(alice.id(), b2.id());
+        library.borrowBook(alice.id(), b3.id());
+
+        assertThatThrownBy(() -> library.borrowBook(alice.id(), b4.id()))
+            .isInstanceOf(BorrowLimitExceededException.class);
+
+        assertThat(library.booksBorrowedBy(alice.id())).containsExactlyInAnyOrder(b1, b2, b3);
+        assertThat(library.availableCopies(b4.id())).isEqualTo(1);
+    }
+
+    @Test
+    void after_returning_a_book_a_member_at_the_limit_can_borrow_again() {
+        Book b1 = new Book("B1", "Book One", "Author One");
+        Book b2 = new Book("B2", "Book Two", "Author Two");
+        Book b3 = new Book("B3", "Book Three", "Author Three");
+        Book b4 = new Book("B4", "Book Four", "Author Four");
+        library.addBook(b1, 1);
+        library.addBook(b2, 1);
+        library.addBook(b3, 1);
+        library.addBook(b4, 1);
+        library.borrowBook(alice.id(), b1.id());
+        library.borrowBook(alice.id(), b2.id());
+        library.borrowBook(alice.id(), b3.id());
+        library.returnBook(alice.id(), b1.id());
+
+        library.borrowBook(alice.id(), b4.id());
+
+        assertThat(library.booksBorrowedBy(alice.id())).containsExactlyInAnyOrder(b2, b3, b4);
+    }
+
+    @Test
+    void borrow_limit_is_applied_per_member_not_globally() {
+        Library smallLibrary = new Library(1);
+        smallLibrary.addBook(effectiveJava, 1);
+        smallLibrary.addBook(cleanCode, 1);
+        smallLibrary.borrowBook(alice.id(), effectiveJava.id());
+
+        smallLibrary.borrowBook(bob.id(), cleanCode.id());
+
+        assertThat(smallLibrary.booksBorrowedBy(alice.id())).containsExactly(effectiveJava);
+        assertThat(smallLibrary.booksBorrowedBy(bob.id())).containsExactly(cleanCode);
+    }
+
+    @Test
+    void library_with_non_positive_borrow_limit_is_rejected() {
+        assertThatThrownBy(() -> new Library(0))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
 }
