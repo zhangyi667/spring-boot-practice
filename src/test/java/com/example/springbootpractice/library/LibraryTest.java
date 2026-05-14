@@ -8,7 +8,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -293,6 +299,72 @@ class LibraryTest {
 
         assertThatThrownBy(() -> snapshot.add(null))
             .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    // --- Concurrency ---
+
+    @Test
+    void library_is_safe_under_concurrent_borrow_and_return() throws Exception {
+        int copies = 5;
+        int members = 20;
+        int iterationsPerMember = 200;
+        Book hotBook = new Book("HOT", "Hot Book", "Popular Author");
+        Library lib = new Library();
+        lib.addBook(hotBook, copies);
+
+        ExecutorService pool = Executors.newFixedThreadPool(members);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+
+        for (int i = 0; i < members; i++) {
+            final String memberId = "M" + i;
+            futures.add(pool.submit(() -> {
+                start.await();
+                int succeeded = 0;
+                for (int j = 0; j < iterationsPerMember; j++) {
+                    try {
+                        lib.borrowBook(memberId, hotBook.id());
+                        succeeded++;
+                        lib.returnBook(memberId, hotBook.id());
+                    } catch (BookNotAvailableException expected) {
+                        // contention: all copies were out — retry next loop
+                    }
+                }
+                return succeeded;
+            }));
+        }
+
+        start.countDown();
+        pool.shutdown();
+        boolean terminated = pool.awaitTermination(30, TimeUnit.SECONDS);
+        assertThat(terminated).as("worker pool should finish in time").isTrue();
+
+        int totalSuccessfulBorrows = 0;
+        for (Future<Integer> future : futures) {
+            totalSuccessfulBorrows += future.get();
+        }
+
+        // Invariants after all borrow/return cycles
+        assertThat(lib.availableCopies(hotBook.id()))
+            .as("all copies should be back in stock")
+            .isEqualTo(copies);
+
+        int totalClosedLoans = 0;
+        for (int i = 0; i < members; i++) {
+            String memberId = "M" + i;
+            assertThat(lib.booksBorrowedBy(memberId))
+                .as("no member should still be holding the book")
+                .isEmpty();
+            List<Loan> history = lib.loanHistoryOf(memberId);
+            assertThat(history)
+                .as("every loan for %s should be closed", memberId)
+                .noneMatch(Loan::isOpen);
+            totalClosedLoans += history.size();
+        }
+
+        assertThat(totalClosedLoans)
+            .as("loan history should match successful borrow count")
+            .isEqualTo(totalSuccessfulBorrows);
     }
 
     private static final class MutableClock extends Clock {
